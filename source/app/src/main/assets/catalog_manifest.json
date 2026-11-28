@@ -1,0 +1,40 @@
+{
+  "schema_version": 9,
+  "app_version": "14.3.2",
+  "catalogs": [
+    {
+      "asset": "filter_catalog.json",
+      "mode": "FILTER",
+      "items": 89,
+      "role": "curated exact Wikipedia articles with bilingual titles and authors; no search placeholders"
+    },
+    {
+      "asset": "nsfw_catalog.json",
+      "mode": "NSFW",
+      "items": 42,
+      "role": "strict curated exact Wikipedia articles with bilingual metadata, QIDs and prevalidated image URLs"
+    }
+  ],
+  "runtime_policy": {
+    "catalog_read": "directly from APK assets",
+    "mandatory_sqlite_import": false,
+    "build_time_network_generation": false,
+    "new_button": "normal mode may reuse cache; “only new” mode applies to manual and automatic updates, uses unseen cached artworks first, and excludes every artwork already installed on the widget",
+    "network_prefetch": "disabled; artwork images are downloaded only for New or scheduled widget updates",
+    "manual_cache_prefetch": "removed from UI; background WorkManager only",
+    "language": "RU/EN interface; gallery search indexes ru/en titles, artists and Wikidata labels/aliases",
+    "fullscreen_download": "save original or best cached image to Pictures/Art Widget",
+    "starter_gallery": "Creation of Adam is forced on a genuinely new device using a noBackup marker; restored cache/current artwork is ignored",
+    "artist_metadata": "artist/title captions use one complete language pair and never mix Russian artist with English title",
+    "wifi_only": "all low-level network reads and downloads are blocked on mobile data when Wi-Fi only is enabled",
+    "dislikes": "blocked by QID, exact article, image URL, local file and normalized metadata to prevent repeats through duplicates"
+  },
+  "source_priority": [
+    "ru.wikipedia.org",
+    "en.wikipedia.org"
+  ],
+  "wikiart_allowed": false,
+  "commons_similar_title_search_allowed": false,
+  "description_policy": "use available bundled or source-language Wikipedia text without on-device machine translation",
+  "catalog_origin": "14.3.2 exact-article catalog replacing the former 1000 unresolved search placeholders"
+}

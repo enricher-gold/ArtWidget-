@@ -1,0 +1,26 @@
+{
+  "versionName": "14.1.2",
+  "versionCode": 40,
+  "javaFilesChecked": 27,
+  "xmlFilesParsed": 13,
+  "jsonFilesParsed": 11,
+  "javaLexicalAndBraceCheck": "ok",
+  "wikipediaUpdaterJavacWithLocalStubs": "ok",
+  "xmlSyntax": "ok",
+  "jsonSyntax": "ok",
+  "assetValidation": {
+    "filterCatalog": 1000,
+    "nsfwCatalog": 42,
+    "directNsfwImages": 40,
+    "starterGallery": "absent"
+  },
+  "fixed": [
+    "Wikidata P170 artist lookup",
+    "Wikipedia infobox artist fallback",
+    "intro sentence artist fallback",
+    "cached metadata synchronization",
+    "Wikipedia disambiguation suffix removal"
+  ],
+  "androidApkBuiltLocally": false,
+  "note": "Android SDK is not available in this environment; GitHub Actions performs the final Android compilation."
+}

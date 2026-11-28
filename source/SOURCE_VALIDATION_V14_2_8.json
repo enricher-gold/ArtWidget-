@@ -1,0 +1,12 @@
+{
+  "versionName": "14.2.8",
+  "versionCode": 50,
+  "base": "14.2.7 fixed",
+  "generated": "2026-07-03",
+  "notes": [
+    "no Gradle build run in this environment",
+    "post-test icon fix: undo/redo replaced with thicker reference-like bent arrows",
+    "post-test icon fix: heart slash line extended beyond heart contour",
+    "post-test icon fix: undo/redo stroke reduced to match heart outline thickness more closely"
+  ]
+}

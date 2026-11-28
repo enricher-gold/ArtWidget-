@@ -1,0 +1,13 @@
+{
+  "versionName": "14.2.11",
+  "versionCode": 53,
+  "base": "ArtWidget_v14_2_10_source.zip",
+  "changes": [
+    "drop invalid infobox fragments such as year= from artist captions",
+    "keep update button animation until the new artwork image is displayed",
+    "exclude child/infant/minor subjects from Nude Art category",
+    "allow Cupid/putti mythology when the main nude subject is adult",
+    "filter already saved adult-category entries with child-subject terms at display selection time"
+  ],
+  "createdAt": 1783118121
+}

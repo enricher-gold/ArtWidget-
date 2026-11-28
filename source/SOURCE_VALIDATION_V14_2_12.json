@@ -1,0 +1,19 @@
+{
+  "versionName": "14.2.12",
+  "versionCode": 54,
+  "base": "ArtWidget_v14_2_11_source.zip",
+  "checks": {
+    "zip_structure": "ok",
+    "xml_parse": "ok",
+    "asset_validation": "ok",
+    "java_brace_balance": "ok",
+    "gradle_build": "not_run",
+    "java_parse": "ok"
+  },
+  "notes": [
+    "Static Java parsing completed successfully for all source files.",
+    "All XML and JSON resources parsed successfully.",
+    "tools/validate_assets.py completed successfully.",
+    "Gradle/APK build was not run because Gradle and Android SDK are unavailable in the execution environment."
+  ]
+}

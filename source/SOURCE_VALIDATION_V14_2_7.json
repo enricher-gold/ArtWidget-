@@ -1,0 +1,16 @@
+{
+  "versionName": "14.2.7",
+  "versionCode": 49,
+  "base": "14.2.6",
+  "assetValidation": "tools/validate_assets.py OK",
+  "xmlResources": "parsed successfully",
+  "gradleBuild": "not run in this environment; Android SDK/Gradle unavailable",
+  "notes": [
+    "Updated undo/redo navigation vectors.",
+    "Updated like/dislike icon sizing and active colors.",
+    "Added confirmed widget pin request flow.",
+    "Moved widget settings block below language.",
+    "Renamed adult content segment to Nude art / Обнажённая натура.",
+    "Added single artwork cache deletion from artwork view with current-widget auto replacement."
+  ]
+}

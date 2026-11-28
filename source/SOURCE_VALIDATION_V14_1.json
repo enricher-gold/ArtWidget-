@@ -1,0 +1,20 @@
+{
+  "app_version": "14.1",
+  "version_code": 38,
+  "java_files": 27,
+  "filter_catalog_entries": 1000,
+  "bundled_nsfw_entries": 42,
+  "dynamic_nsfw_sources": [
+    "ru:Категория:Картины с обнажёнными женщинами",
+    "ru:Категория:Картины с обнажёнными мужчинами",
+    "en:Category:Nude paintings of women",
+    "en:Category:Nude paintings of men"
+  ],
+  "starter_gallery_present": false,
+  "mlkit_present": false,
+  "sha256": {
+    "app/src/main/java/com/sergei/artwidget/WikipediaNsfwCatalogUpdater.java": "39e9b5556c57019291b8c349f12f13aa6e5328b0f1e4e8f40fe3cc1add10d10d",
+    "app/src/main/java/com/sergei/artwidget/NsfwCatalogDiscoveryWorker.java": "bc3061287c47e465521f7b8a5300037a22dae6ed00f85244f4182b704d29e613",
+    "app/src/main/java/com/sergei/artwidget/ArtRepository.java": "53b8c7650c7ac344053d34e40376263a35febb7515f64a78a27593f98b8a274c"
+  }
+}

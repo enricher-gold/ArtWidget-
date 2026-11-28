@@ -1,0 +1,22 @@
+{
+  "versionName": "14.3.2",
+  "versionCode": 60,
+  "baseArchive": "ArtWidget_v14_3_1_source.zip",
+  "changes": [
+    "widget caption moved from bitmap to a fixed 14 sp RemoteViews TextView",
+    "periodic schedule grid supports negative k before today's anchor",
+    "next alarm is scheduled before automatic artwork work begins",
+    "stale retry work no longer blocks a new schedule slot",
+    "network availability is verified by the real request unless Wi-Fi-only mode is enabled",
+    "VPN-aware Wi-Fi detection checks all networks",
+    "catalog bootstrap and metadata continuation work are throttled to prevent WorkManager starvation"
+  ],
+  "validation": {
+    "javaStructuralChecks": "passed",
+    "xml": "passed",
+    "json": "passed",
+    "assetValidator": "passed",
+    "gradleBuild": "not run: Android SDK and Gradle wrapper are unavailable in this environment",
+    "scheduleGridTests": "passed: 6 boundary cases including now before anchor"
+  }
+}
