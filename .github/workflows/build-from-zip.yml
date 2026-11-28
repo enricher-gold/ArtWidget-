@@ -47,17 +47,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Check the preinstalled Android 35 SDK
+        run: |
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-
-      - name: Install Android SDK components
-        run: |
-          yes | sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
 
       - name: Build debug APK
         working-directory: ${{ env.PROJECT_DIR }}
