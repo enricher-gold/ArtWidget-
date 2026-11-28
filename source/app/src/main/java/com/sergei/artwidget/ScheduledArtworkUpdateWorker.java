@@ -42,7 +42,7 @@ public final class ScheduledArtworkUpdateWorker extends Worker {
 
             // Любая сетевая ошибка, отсутствие новых записей или возврат той же
             // картины должны завершаться попыткой взять другую запись из кэша.
-            if (after == null || (before != null && before.sameArtwork(after))) {
+            if (after == null || repository.sameSelectedArtwork(before, after)) {
                 try {
                     ArtEntry cached = repository.activateCachedFallbackForAutomaticUpdate();
                     if (cached != null) {
@@ -55,7 +55,7 @@ public final class ScheduledArtworkUpdateWorker extends Worker {
                 }
             }
 
-            if (after == null || (before != null && before.sameArtwork(after))) {
+            if (after == null || repository.sameSelectedArtwork(before, after)) {
                 if (primaryError != null) throw new IllegalStateException(messageOf(primaryError), primaryError);
                 throw new IllegalStateException(I18n.t(app,
                         "В кэше нет другой подходящей картины",

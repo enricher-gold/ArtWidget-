@@ -27,6 +27,7 @@ import java.net.UnknownHostException;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -39,6 +40,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 public class ArtRepository {
     public static final String PREFS = "art_widget_prefs";
@@ -74,9 +76,7 @@ public class ArtRepository {
     private static final String KEY_CACHE_COUNT = "cache_count_v9";
     private static final String KEY_CACHE_INDEX = "cache_index_v12_3_3";
     private static final String KEY_WIFI_ONLY = "wifi_only_v11_8";
-    // Сохраняем прежний ключ, чтобы существующее положение переключателя не сбрасывалось
-    // после обновления. Начиная с 14.1.3 его смысл: показывать только произведения,
-    // которые ещё ни разу не устанавливались на виджет.
+    // Keep the stored preference key across upgrades.
     private static final String KEY_ONLY_NEW_MODE = "manual_network_only_v12_4_3";
     private static final String KEY_CATALOG_UPDATE_STATUS = "catalog_update_status_v11_8";
     private static final String KEY_CATALOG_UPDATE_AT = "catalog_update_at_v11_8";
@@ -123,7 +123,11 @@ public class ArtRepository {
     private static final int MAX_ADULT_PAGE_ATTEMPTS_PER_UPDATE = 1;
     private static final int MAX_GENERAL_CANDIDATE_ATTEMPTS = 12;
     private static final int MAX_ADULT_CANDIDATE_ATTEMPTS = 30;
-    private static final long MIN_MANUAL_INTERVAL_MS = 0L;
+    private static final int RECENT_ARTISTS = 4;
+    private static final int RECENT_TITLES = 8;
+    private static final Pattern DIACRITICS = Pattern.compile("\\p{M}+");
+    private static final Pattern WORD_BREAKS = Pattern.compile("[^\\p{L}\\p{N}]+");
+    private static final Pattern JUDGEMENT = Pattern.compile("\\bjudgement\\b");
     private static final long TEMP_UNAVAILABLE_MS = 24L * 60L * 60L * 1000L;
     private static final String USER_AGENT = "ArtWidget/14.3.2 Android; exact Wikipedia catalog; contact enricherusa@gmail.com";
 
@@ -233,7 +237,7 @@ public class ArtRepository {
         return "Очередь каталога будет сформирована заново";
     }
 
-    private List<ArtEntry> getBundledCatalogEntries() throws IOException {
+    List<ArtEntry> getBundledCatalogEntries() throws IOException {
         try {
             List<ArtEntry> bundled = PreloadedCatalogImporter.loadAll(context);
             List<ArtEntry> dynamic = catalogStore.getAll();
@@ -541,11 +545,7 @@ public class ArtRepository {
         return fetchNextArtwork();
     }
 
-    /**
-     * Режим «только новые»: сначала показывает уже загруженную, но ещё ни разу
-     * не установленную на виджет картину. Только когда таких файлов в кэше нет,
-     * загружает из каталога произведение, отсутствующее в истории показа.
-     */
+    /** Prefers unseen cached and catalog artworks before reusing a cached work. */
     private ArtEntry fetchNextUnseenArtwork() throws IOException, JSONException {
         int mode = getContentMode();
         Exception catalogError = null;
@@ -560,24 +560,21 @@ public class ArtRepository {
             CatalogWorkScheduler.ensureInitialized(context);
         }
         if (!hasUsableCatalogForMode(mode)) {
-            ArtEntry cachedUnseen = activateUnseenCachedArtwork("catalog-unavailable");
-            if (cachedUnseen != null) return cachedUnseen;
+            ArtEntry cached = activateCachedArtwork("catalog-unavailable", false);
+            if (cached != null) return cached;
             throw new IOException(I18n.t(context, "Локальный каталог недоступен", "The local catalog is unavailable"), catalogError);
         }
 
         long start = System.currentTimeMillis();
         synchronized (NETWORK_LOCK) {
-            ArtEntry cachedUnseen = activateUnseenCachedArtwork("only-new-cache");
+            ArtEntry cachedUnseen = activateCachedArtwork("only-new-cache", true);
             if (cachedUnseen != null) {
                 maybeScheduleCatalogPrefetch(mode);
                 return cachedUnseen;
             }
 
             if (!isDownloadNetworkAllowed()) {
-                // Даже при режиме «только новые» плановое обновление не должно
-                // останавливаться на старой картине, если в кэше есть другая
-                // подходящая запись. В аварийной ветке разрешаем уже показанную.
-                ArtEntry cachedFallback = activateRandomCachedArtwork("only-new-network-fallback");
+                ArtEntry cachedFallback = activateCachedArtwork("only-new-network-fallback", false);
                 if (cachedFallback != null) return cachedFallback;
                 if (isWifiOnly() && hasNetwork()) throw new IOException(I18n.t(context,
                         "Разрешена загрузка только по Wi-Fi, а другой картины в кэше нет",
@@ -589,6 +586,14 @@ public class ArtRepository {
             prefs.edit().putLong(KEY_LAST_FETCH, System.currentTimeMillis()).apply();
 
             List<ArtEntry> candidates = unseenNetworkCandidates(mode);
+            if (candidates.isEmpty()) {
+                ArtEntry cached = activateCachedArtwork("only-new-exhausted", false);
+                if (cached != null) {
+                    if (mode == CONTENT_ADULT_ONLY) CatalogWorkScheduler.scheduleNsfwDiscovery(context, false);
+                    maybeScheduleCatalogPrefetch(mode);
+                    return cached;
+                }
+            }
             if (candidates.isEmpty() && mode == CONTENT_ADULT_ONLY) {
                 WikipediaNsfwCatalogUpdater.UpdateResult discovery =
                         new WikipediaNsfwCatalogUpdater(context).updateBatch(25, false);
@@ -606,12 +611,13 @@ public class ArtRepository {
                 ArtEntry candidate = candidates.get(attempt);
                 try {
                     AppLogger.log(context, "only-new", "start", candidate.qid + " | mode=" + mode);
-                    ArtEntry downloaded = downloadArtwork(candidate, mode == CONTENT_ADULT_ONLY).markedShown();
+                    ArtEntry downloaded = downloadArtwork(candidate, mode == CONTENT_ADULT_ONLY);
                     if (!matchesContentMode(downloaded, mode) || isUnwanted(downloaded)) {
                         deleteFileQuietly(downloaded.localPath);
                         continue;
                     }
-                    appendHistory(downloaded);
+                    downloaded = activateDownloadedArtwork(downloaded, true);
+                    if (downloaded == null) continue;
                     enforceCacheLimit();
                     maybeScheduleCatalogPrefetch(mode);
                     AppLogger.log(context, "only-new", "ok",
@@ -629,7 +635,7 @@ public class ArtRepository {
                 }
             }
 
-            ArtEntry cachedFallback = activateRandomCachedArtwork("only-new-fallback");
+            ArtEntry cachedFallback = activateCachedArtwork("only-new-fallback", false);
             if (cachedFallback != null) {
                 maybeScheduleCatalogPrefetch(mode);
                 return cachedFallback;
@@ -666,33 +672,36 @@ public class ArtRepository {
             List<ArtEntry> catalog = getBundledCatalogEntries();
             Set<String> disliked = blockingIdentitySet(readEntries(KEY_DISLIKES));
             Set<String> unavailable = getTemporarilyUnavailableIdentities();
-            Set<String> shown = shownIdentitySetLocked();
-            Set<String> cached = new HashSet<>();
-            for (ArtEntry entry : readEntries(KEY_CACHE_INDEX)) {
-                if (fileExists(entry.localPath)) cached.add(entry.canonicalKey());
+            List<ArtEntry> history = readEntries(KEY_HISTORY);
+            ArtEntry current = readCurrentWithoutScheduling();
+            List<ArtEntry> cached = readEntries(KEY_CACHE_INDEX);
+            Set<String> excluded = shownIdentityKeys(history, current, cached);
+            for (ArtEntry entry : cached) {
+                if (hasUsableLocalImage(entry)) excluded.addAll(identityKeys(entry, false));
             }
-            ArtEntry current = getCurrent();
-            String currentKey = current == null ? "" : current.canonicalKey();
             Set<String> unique = new HashSet<>();
             List<ArtEntry> fresh = new ArrayList<>();
             for (ArtEntry entry : catalog) {
                 String identity = entry.canonicalKey();
                 if (!unique.add(identity) || isBlockedBy(disliked, entry) || unavailable.contains(identity)) continue;
-                if (shown.contains(identity)) continue;
-                if (cached.contains(identity)) continue;
-                if (!currentKey.isEmpty() && currentKey.equals(identity)) continue;
+                if (!Collections.disjoint(excluded, identityKeys(entry, false))) continue;
                 if (mode == CONTENT_ADULT_ONLY && !isVerifiedAdult(entry)) continue;
                 if (!matchesContentMode(entry, mode) || isUnwanted(entry)) continue;
                 fresh.add(entry);
             }
-            Collections.shuffle(fresh, random);
-            return fresh;
+            return diverseCandidates(fresh, history, current);
         }
     }
 
     /** Единая точка выбора следующей картины для ручного и автоматического обновления. */
     public ArtEntry fetchNextArtwork() throws IOException, JSONException {
-        return isOnlyNewMode() ? fetchNextUnseenArtwork() : fetchNextArtworkAllowRepeats();
+        try {
+            return isOnlyNewMode() ? fetchNextUnseenArtwork() : fetchNextArtworkAllowRepeats();
+        } catch (IOException | JSONException failure) {
+            ArtEntry cached = activateCachedArtwork("selection-error", false);
+            if (cached != null) return cached;
+            throw failure;
+        }
     }
 
     /**
@@ -700,11 +709,10 @@ public class ArtRepository {
      * файлы, соблюдает текущий режим, исключает текущую и дизлайкнутые картины.
      */
     public ArtEntry activateCachedFallbackForAutomaticUpdate() throws JSONException {
-        return activateRandomCachedArtwork("automatic-cache-fallback");
+        return activateCachedArtwork("automatic-cache-fallback", false);
     }
 
     private ArtEntry fetchNextArtworkAllowRepeats() throws IOException, JSONException {
-        // Стартовой галереи в версии 14.0 нет.
         int mode = getContentMode();
         Exception catalogError = null;
         if (!hasUsableCatalogForMode(mode)) {
@@ -721,7 +729,7 @@ public class ArtRepository {
         }
 
         if (!hasUsableCatalogForMode(mode)) {
-            ArtEntry cached = activateRandomCachedArtwork("catalog-unavailable");
+            ArtEntry cached = activateCachedArtwork("catalog-unavailable", false);
             if (cached != null) return cached;
             throw new IOException(I18n.t(context, "Локальный каталог недоступен", "The local catalog is unavailable"), catalogError);
         }
@@ -731,22 +739,16 @@ public class ArtRepository {
             // Кнопка «Новая» никогда не ждёт сеть, пока есть другая
             // подходящая картина в локальном кэше. Пополнение запускается
             // отдельно через WorkManager после мгновенного переключения.
-            ArtEntry cachedFirst = activateRandomCachedArtwork("cache-first");
+            ArtEntry cachedFirst = activateCachedArtwork("cache-first", false);
             if (cachedFirst != null) {
                 maybeScheduleCatalogPrefetch(mode);
                 return cachedFirst;
             }
 
-            long now = System.currentTimeMillis();
-            long last = prefs.getLong(KEY_LAST_FETCH, 0L);
-            if (MIN_MANUAL_INTERVAL_MS > 0 && now - last < MIN_MANUAL_INTERVAL_MS) {
-                ArtEntry current = getCurrent();
-                if (hasUsableLocalImage(current)) return current;
-            }
-            prefs.edit().putLong(KEY_LAST_FETCH, now).apply();
+            prefs.edit().putLong(KEY_LAST_FETCH, System.currentTimeMillis()).apply();
 
             if (!isDownloadNetworkAllowed()) {
-                ArtEntry cached = activateRandomCachedArtwork("network-policy");
+                ArtEntry cached = activateCachedArtwork("network-policy", false);
                 if (cached != null) return cached;
                 if (isWifiOnly() && hasNetwork()) throw new IOException(I18n.t(context, "Разрешена загрузка только по Wi-Fi", "Downloads are allowed over Wi-Fi only"));
                 throw new IOException(I18n.t(context, "Нет подключения к интернету", "No internet connection"));
@@ -778,8 +780,8 @@ public class ArtRepository {
                         deleteFileQuietly(downloaded.localPath);
                         continue;
                     }
-                    downloaded = downloaded.markedShown();
-                    appendHistory(downloaded);
+                    downloaded = activateDownloadedArtwork(downloaded, false);
+                    if (downloaded == null) continue;
                     enforceCacheLimit();
                     maybeScheduleCatalogPrefetch(mode);
                     AppLogger.log(context, "next", "ok", downloaded.qid + " | " + (System.currentTimeMillis() - start) + " ms");
@@ -808,7 +810,7 @@ public class ArtRepository {
             AppLogger.log(context, "next", "error", message);
             // Любая ошибка каталога или сети не должна оставлять экран на той же
             // картине, когда в галерее уже есть другие исправные файлы.
-            ArtEntry cached = activateRandomCachedArtwork("operation-error");
+            ArtEntry cached = activateCachedArtwork("operation-error", false);
             if (cached != null) return cached;
             if (lastError instanceof JSONException) throw (JSONException) lastError;
             throw new IOException(message);
@@ -1957,67 +1959,120 @@ public class ArtRepository {
         }
     }
 
-    /** Идентификаторы произведений, которые действительно устанавливались на виджет. */
-    private Set<String> shownIdentitySetLocked() throws JSONException {
-        Set<String> shown = identitySet(readEntries(KEY_HISTORY));
-        ArtEntry current = readCurrentWithoutScheduling();
-        if (current != null) shown.add(current.canonicalKey());
+    private Set<String> shownIdentityKeys(List<ArtEntry> history, ArtEntry current, List<ArtEntry> cache) {
+        Set<String> shown = identityKeys(current, false);
+        for (ArtEntry entry : history) shown.addAll(identityKeys(entry, false));
+        for (ArtEntry entry : cache) {
+            if (entry.showCount > 0) shown.addAll(identityKeys(entry, false));
+        }
         return shown;
     }
 
-    /**
-     * Возвращает картину, которая уже загружена фоновым пополнением, но ещё ни
-     * разу не появлялась на виджете. Сам факт наличия файла в кэше не считается
-     * просмотром.
-     */
-    private ArtEntry activateUnseenCachedArtwork(String reason) throws JSONException {
+    private ArtEntry activateCachedArtwork(String reason, boolean requireUnseen) throws JSONException {
         synchronized (DATA_LOCK) {
             List<ArtEntry> cached = getCachedEntries();
             if (cached.isEmpty()) return null;
-            Set<String> shown = shownIdentitySetLocked();
+            List<ArtEntry> history = readEntries(KEY_HISTORY);
+            ArtEntry current = readCurrentWithoutScheduling();
+            boolean preferUnseen = requireUnseen || isOnlyNewMode();
+            Set<String> shown = preferUnseen ? shownIdentityKeys(history, current, cached) : Collections.emptySet();
             Set<String> disliked = blockingIdentitySet(readEntries(KEY_DISLIKES));
             int mode = getContentMode();
             List<ArtEntry> eligible = new ArrayList<>();
+            List<ArtEntry> unseen = new ArrayList<>();
             for (ArtEntry entry : cached) {
-                String identity = entry.canonicalKey();
-                if (!fileExists(entry.localPath) || shown.contains(identity)
-                        || isBlockedBy(disliked, entry)) continue;
-                if (!matchesContentMode(entry, mode) || isUnwanted(entry)) continue;
-                eligible.add(entry);
+                if (!hasUsableLocalImage(entry) || isBlockedBy(disliked, entry)
+                        || !matchesContentMode(entry, mode) || isUnwanted(entry)) continue;
+                if (preferUnseen && entry.showCount == 0 && Collections.disjoint(shown, identityKeys(entry, false))) {
+                    unseen.add(entry);
+                }
+                if (!requireUnseen) eligible.add(entry);
             }
-            if (eligible.isEmpty()) return null;
-            // Сначала показываем файл, который раньше других был добавлен в кэш.
-            Collections.sort(eligible, Comparator.comparingLong(e -> e.addedAt));
-            ArtEntry selected = eligible.get(0).markedShown();
+            List<ArtEntry> choices = diverseCandidates(unseen.isEmpty() ? eligible : unseen, history, current);
+            if (choices.isEmpty()) return null;
+            ArtEntry selected = choices.get(0).markedShown();
             appendHistory(selected);
-            AppLogger.log(context, "only-new-cache", "ok", reason + " | " + selected.qid);
+            AppLogger.log(context, unseen.isEmpty() ? "cache-fallback" : "only-new-cache", "ok", reason + " | " + selected.qid);
             return selected;
         }
     }
 
-    private ArtEntry activateRandomCachedArtwork(String reason) throws JSONException {
+    private ArtEntry activateDownloadedArtwork(ArtEntry entry, boolean requireUnseen) throws JSONException {
         synchronized (DATA_LOCK) {
-            List<ArtEntry> cached = getCachedEntries();
-            if (cached.isEmpty()) return null;
-            ArtEntry current = getCurrent();
-            Set<String> disliked = blockingIdentitySet(readEntries(KEY_DISLIKES));
-            int mode = getContentMode();
-            List<ArtEntry> eligible = new ArrayList<>();
-            for (ArtEntry entry : cached) {
-                if (!fileExists(entry.localPath) || isBlockedBy(disliked, entry)) continue;
-                if (current != null && entry.sameArtwork(current)) continue;
-                if (!matchesContentMode(entry, mode) || isUnwanted(entry)) continue;
-                eligible.add(entry);
-            }
-            if (eligible.isEmpty()) return null;
-            // Берём давно не показывавшуюся картину. Это даёт предсказуемое
-            // переключение по кэшу и не зацикливает несколько последних файлов.
-            Collections.sort(eligible, Comparator.comparingLong(e -> e.lastShownAt));
-            ArtEntry selected = eligible.get(0).markedShown();
+            ArtEntry current = readCurrentWithoutScheduling();
+            if (sameSelectedArtwork(current, entry) || !matchesContentMode(entry, getContentMode())
+                    || isBlockedBy(blockingIdentitySet(readEntries(KEY_DISLIKES)), entry)) return null;
+            // Resolution can reveal an image or article shared with an already shown record.
+            if (requireUnseen && !Collections.disjoint(identityKeys(entry, false),
+                    shownIdentityKeys(readEntries(KEY_HISTORY), current, readEntries(KEY_CACHE_INDEX)))) return null;
+            ArtEntry selected = entry.markedShown();
             appendHistory(selected);
-            AppLogger.log(context, "cache-fallback", "ok", reason + " | " + selected.qid);
             return selected;
         }
+    }
+
+    boolean sameSelectedArtwork(ArtEntry first, ArtEntry second) {
+        return first != null && second != null && (first == second
+                || !Collections.disjoint(identityKeys(first, false), identityKeys(second, false)));
+    }
+
+    List<ArtEntry> diverseCandidates(List<ArtEntry> pool, List<ArtEntry> history, ArtEntry current) {
+        if (pool.isEmpty()) return Collections.emptyList();
+        // History navigation updates a record in place. Keep the eight latest actual show times.
+        List<ArtEntry> recent = new ArrayList<>(RECENT_TITLES + 1);
+        for (int i = history.size() - 1; i >= 0; i--) {
+            ArtEntry entry = history.get(i);
+            int pos = 0;
+            while (pos < recent.size() && recent.get(pos).lastShownAt >= entry.lastShownAt) pos++;
+            if (pos < RECENT_TITLES) {
+                recent.add(pos, entry);
+                if (recent.size() > RECENT_TITLES) recent.remove(RECENT_TITLES);
+            }
+        }
+        if (current != null && (recent.isEmpty() || !sameSelectedArtwork(current, recent.get(0)))) {
+            recent.add(0, current);
+        }
+        Set<String> artists = current == null ? new HashSet<>() : diversityKeys(current, true);
+        Set<String> titles = current == null ? new HashSet<>() : diversityKeys(current, false);
+        for (int i = 0; i < Math.min(RECENT_TITLES, recent.size()); i++) {
+            if (i < RECENT_ARTISTS) artists.addAll(diversityKeys(recent.get(i), true));
+            titles.addAll(diversityKeys(recent.get(i), false));
+        }
+
+        Set<String> currentKeys = identityKeys(current, false);
+        List<ArtEntry> preferred = new ArrayList<>();
+        List<ArtEntry> recentTitle = new ArrayList<>();
+        List<ArtEntry> recentArtist = new ArrayList<>();
+        for (ArtEntry entry : pool) {
+            if (entry == current || !Collections.disjoint(currentKeys, identityKeys(entry, false))) continue;
+            if (!Collections.disjoint(artists, diversityKeys(entry, true))) recentArtist.add(entry);
+            else if (!Collections.disjoint(titles, diversityKeys(entry, false))) recentTitle.add(entry);
+            else preferred.add(entry);
+        }
+        Collections.shuffle(preferred, random);
+        Collections.shuffle(recentTitle, random);
+        Collections.shuffle(recentArtist, random);
+        preferred.addAll(recentTitle);
+        preferred.addAll(recentArtist);
+        return preferred;
+    }
+
+    private Set<String> diversityKeys(ArtEntry entry, boolean artist) {
+        String[] labels = artist ? new String[]{entry.artist, entry.artistRu, entry.artistEn}
+                : new String[]{entry.title, entry.titleRu, entry.titleEn};
+        Set<String> keys = new HashSet<>();
+        for (String label : labels) {
+            if (label.isEmpty() || (artist && ArtEntry.isUnknownArtist(label))) continue;
+            if (!artist && (label.endsWith(")") || label.endsWith("）"))) label = ArtEntry.titleForWidget(label);
+            String key = Normalizer.normalize(label.toLowerCase(Locale.ROOT).replace('ё', 'е'), Normalizer.Form.NFD);
+            key = WORD_BREAKS.matcher(DIACRITICS.matcher(key).replaceAll("")).replaceAll(" ").trim();
+            if (!artist) {
+                if (key.startsWith("the ")) key = key.substring(4);
+                key = JUDGEMENT.matcher(key).replaceAll("judgment");
+            }
+            if (!key.isEmpty() && (!artist || !ArtEntry.isUnknownArtist(key))) keys.add(key);
+        }
+        return keys;
     }
 
     private ArtEntry nextCatalogCandidate() throws IOException, JSONException {
@@ -2054,22 +2109,32 @@ public class ArtRepository {
             Map<String, ArtEntry> byId = new HashMap<>();
             for (ArtEntry e : catalog) byId.put(e.qid, e);
             JSONArray queue = new JSONArray(prefs.getString(queueKey(mode), "[]"));
-            int index = prefs.getInt(queueIndexKey(mode), 0);
+            int index = Math.max(0, prefs.getInt(queueIndexKey(mode), 0));
             Set<String> disliked = blockingIdentitySet(readEntries(KEY_DISLIKES));
             Set<String> unavailable = getTemporarilyUnavailableIdentities();
-            Set<String> consumedIdentities = new HashSet<>();
-            while (index < queue.length()) {
-                String qid = queue.optString(index++, "");
-                prefs.edit().putInt(queueIndexKey(mode), index).apply();
-                ArtEntry e = byId.get(qid);
+            Map<String, Integer> positions = new HashMap<>();
+            List<ArtEntry> eligible = new ArrayList<>();
+            for (int i = index; i < queue.length(); i++) {
+                ArtEntry e = byId.get(queue.optString(i));
                 if (e == null) continue;
                 String identity = e.canonicalKey();
-                if (!consumedIdentities.add(identity) || isBlockedBy(disliked, e) || unavailable.contains(identity)) continue;
-                if (mode == CONTENT_ADULT_ONLY && !isVerifiedAdult(e)) continue;
+                if (positions.containsKey(identity) || isBlockedBy(disliked, e) || unavailable.contains(identity)) continue;
                 if (!matchesContentMode(e, mode) || isUnwanted(e)) continue;
-                return e;
+                positions.put(identity, i);
+                eligible.add(e);
             }
-            return null;
+            List<ArtEntry> choices = diverseCandidates(eligible, readEntries(KEY_HISTORY), readCurrentWithoutScheduling());
+            if (choices.isEmpty()) {
+                prefs.edit().putInt(queueIndexKey(mode), queue.length()).apply();
+                return null;
+            }
+            ArtEntry selected = choices.get(0);
+            // Consume the selected slot without discarding unselected candidates.
+            int selectedIndex = positions.get(selected.canonicalKey());
+            queue.put(selectedIndex, queue.optString(index));
+            queue.put(index, selected.qid);
+            prefs.edit().putString(queueKey(mode), queue.toString()).putInt(queueIndexKey(mode), index + 1).apply();
+            return selected;
         }
     }
 
@@ -2137,12 +2202,12 @@ public class ArtRepository {
     private ArtEntry findReusableLocalEntry(ArtEntry candidate) {
         synchronized (DATA_LOCK) {
             try {
-                String identity = candidate.canonicalKey();
+                Set<String> candidateKeys = identityKeys(candidate, false);
                 for (String key : new String[]{KEY_CACHE_INDEX, KEY_HISTORY, KEY_FAVORITES}) {
                     List<ArtEntry> entries = readEntries(key);
                     for (int i = entries.size() - 1; i >= 0; i--) {
                         ArtEntry existing = entries.get(i);
-                        if (!identity.equals(existing.canonicalKey()) || !fileExists(existing.localPath)) continue;
+                        if (!hasUsableLocalImage(existing) || Collections.disjoint(candidateKeys, identityKeys(existing, false))) continue;
                         return new ArtEntry(
                                 isRealQid(existing.qid) ? existing.qid : candidate.qid,
                                 richer(candidate.title, existing.title),
@@ -3514,7 +3579,7 @@ public class ArtRepository {
         Set<String> keys = new HashSet<>();
         if (e == null) return keys;
         String canonical = safe(e.canonicalKey());
-        if (!canonical.isEmpty()) keys.add(canonical);
+        if (includeTitleArtist && !canonical.isEmpty()) keys.add(canonical);
         String qid = safe(e.qid).toUpperCase(Locale.ROOT);
         if (qid.matches("Q\\d+")) keys.add("qid:" + qid);
         String article = normalizeComparableUrl(e.sourceUrl);
@@ -3523,8 +3588,12 @@ public class ArtRepository {
         if (!image.isEmpty()) keys.add("image:" + image);
         String original = normalizeComparableUrl(e.originalImageUrl);
         if (!original.isEmpty()) keys.add("image:" + original);
-        String local = safe(e.localPath).trim().toLowerCase(Locale.ROOT);
-        if (!local.isEmpty()) keys.add("file:" + local);
+        String local = safe(e.localPath);
+        if (!local.isEmpty()) keys.add("file:" + (includeTitleArtist ? local.toLowerCase(Locale.ROOT) : local));
+        if (!includeTitleArtist && keys.isEmpty()) {
+            if (canonical.startsWith("wiki:")) keys.add(canonical);
+            else if (!qid.isEmpty() && !qid.startsWith("LOCAL:")) keys.add("id:" + qid);
+        }
         if (includeTitleArtist) {
             // Автор + название используются только как последний запасной ключ.
             // При наличии QID, точной статьи или изображения одинаковые названия
@@ -3551,7 +3620,8 @@ public class ArtRepository {
         if (!image.isEmpty()) return "image:" + image;
         String article = normalizeComparableUrl(e.sourceUrl);
         if (!article.isEmpty() && article.contains("/wiki/")) return "article:" + article;
-        return e.canonicalKey();
+        String canonical = e.canonicalKey();
+        return canonical.startsWith("meta:") && !safe(e.localPath).isEmpty() ? "file:" + e.localPath : canonical;
     }
 
     private String normalizeComparableUrl(String value) {
