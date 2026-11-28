@@ -51,3 +51,21 @@ jobs:
                       print(case.get("name"), failure.get("message"))
               print(suite.findtext("system-out", "").strip())
           PY
+      - name: Compile the debug build
+        if: always()
+        run: gradle --console=plain assembleDebug
+      - name: Android unit tests and lint
+        if: always()
+        run: gradle --console=plain testDebugUnitTest lintDebug
+      - name: Lint summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, collections, xml.etree.ElementTree as ET
+          for filename in glob.glob("app/build/reports/lint-results-debug.xml"):
+              issues = ET.parse(filename).getroot().findall("issue")
+              print("Lint:", dict(collections.Counter(x.get("severity") for x in issues)))
+              for x in issues:
+                  if x.get("severity") in {"Error", "Fatal"}:
+                      print(x.get("id"), x.get("message"), x.find("location").attrib)
+          PY

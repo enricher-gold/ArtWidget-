@@ -1452,7 +1452,11 @@ public class ArtRepository {
     }
 
     public void setOnlyNewMode(boolean value) {
-        prefs.edit().putBoolean(KEY_ONLY_NEW_MODE, value).commit();
+        synchronized (DATA_LOCK) {
+            // A saved category queue may contain only previously unseen IDs.
+            if (!value && isOnlyNewMode()) clearModeQueuesLocked();
+            prefs.edit().putBoolean(KEY_ONLY_NEW_MODE, value).commit();
+        }
     }
 
     public void setWifiOnly(boolean value) {
@@ -1704,7 +1708,7 @@ public class ArtRepository {
             int index = Math.max(0, prefs.getInt(queueIndexKey(mode), 0));
             int remaining = Math.max(0, queue.length() - index);
             if (remaining == 0 && rebuildIfEmpty) {
-                rebuildQueue(mode, false);
+                rebuildQueue(mode);
                 queue = new JSONArray(prefs.getString(queueKey(mode), "[]"));
                 index = Math.max(0, prefs.getInt(queueIndexKey(mode), 0));
                 remaining = Math.max(0, queue.length() - index);
@@ -2080,7 +2084,7 @@ public class ArtRepository {
         ArtEntry candidate = takeFromQueue(mode);
         if (candidate != null) return candidate;
 
-        rebuildQueue(mode, false);
+        rebuildQueue(mode);
         candidate = takeFromQueue(mode);
         if (candidate != null) return candidate;
 
@@ -2090,16 +2094,12 @@ public class ArtRepository {
             onDynamicNsfwCatalogUpdated(discovery.added, discovery.status);
             if (discovery.moreRemaining) CatalogWorkScheduler.scheduleNsfwDiscoveryContinuation(context);
             if (discovery.added > 0) {
-                rebuildQueue(mode, false);
+                rebuildQueue(mode);
                 candidate = takeFromQueue(mode);
                 if (candidate != null) return candidate;
             }
         }
 
-        // Повторы разрешаются только после попытки расширить каталог «Обнажённая натура».
-        rebuildQueue(mode, true);
-        candidate = takeFromQueue(mode);
-        if (candidate != null) return candidate;
         throw new IOException(I18n.t(context, "Каталог повреждён или пуст", "The catalog is damaged or empty"));
     }
 
@@ -2138,10 +2138,10 @@ public class ArtRepository {
         }
     }
 
-    private void rebuildQueue(int mode, boolean allowRepeats) throws IOException, JSONException {
+    private void rebuildQueue(int mode) throws IOException, JSONException {
         synchronized (DATA_LOCK) {
             List<ArtEntry> catalog = getBundledCatalogEntries();
-            Set<String> shown = allowRepeats ? new HashSet<>() : identitySet(readEntries(KEY_HISTORY));
+            Set<String> shown = isOnlyNewMode() ? identitySet(readEntries(KEY_HISTORY)) : new HashSet<>();
             shown.addAll(identitySet(readEntries(KEY_CACHE_INDEX)));
             Set<String> disliked = blockingIdentitySet(readEntries(KEY_DISLIKES));
             Set<String> unavailable = getTemporarilyUnavailableIdentities();
@@ -3337,7 +3337,9 @@ public class ArtRepository {
     }
 
     private boolean hasUsableLocalImage(ArtEntry entry) {
-        return entry != null && fileExists(entry.localPath);
+        if (entry == null || entry.localPath.isEmpty()) return false;
+        File image = new File(entry.localPath);
+        return image.isFile() && image.length() > 0;
     }
 
     private boolean isImageUnavailableError(Exception e) {
