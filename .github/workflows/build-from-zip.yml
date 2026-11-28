@@ -19,6 +19,22 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+      - name: Configure the Maven Central mirror for Robolectric
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/robolectric.gradle <<'GRADLE'
+          beforeSettings { settings ->
+              settings.dependencyResolutionManagement.repositories.maven {
+                  url = uri('https://maven-central.storage-download.googleapis.com/maven2')
+                  content { includeGroup 'org.robolectric' }
+              }
+          }
+          allprojects {
+              tasks.withType(Test).configureEach {
+                  systemProperty 'robolectric.dependency.repo.url', 'https://maven-central.storage-download.googleapis.com/maven2'
+              }
+          }
+          GRADLE
       - name: Selection regressions
         run: gradle --console=plain :app:testDebugUnitTest --tests com.sergei.artwidget.ArtSelectionTest
       - name: Regression results
