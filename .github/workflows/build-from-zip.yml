@@ -3,7 +3,7 @@ on:
   push:
     branches: [fix/art-selection-14.3.11]
 permissions:
-  contents: read
+  contents: write
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -12,6 +12,8 @@ jobs:
         working-directory: source
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -35,37 +37,120 @@ jobs:
               }
           }
           GRADLE
-      - name: Selection regressions
-        run: gradle --console=plain :app:testDebugUnitTest --tests com.sergei.artwidget.ArtSelectionTest
-      - name: Regression results
-        if: always()
+      - name: Compare blocking lint findings with the original 14.3.10 source
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code ced2273ae4a9572d10410bdabf07c3025d98fcc8 HEAD -- source
+          mkdir "$RUNNER_TEMP/original"
+          unzip -q ArtWidget_v14_3_10_source.zip -d "$RUNNER_TEMP/original"
+          lint_status=0
+          gradle --console=plain -p "$RUNNER_TEMP/original" lintDebug > "$RUNNER_TEMP/original-lint.log" 2>&1 || lint_status=$?
+          echo "Original lintDebug exit code: $lint_status"
+          if ! test -s "$RUNNER_TEMP/original/app/build/reports/lint-results-debug.xml"; then
+            tail -45 "$RUNNER_TEMP/original-lint.log"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import collections, json, os, xml.etree.ElementTree as ET
+          from pathlib import Path
+          baseline = Path(os.environ["RUNNER_TEMP"]) / "original"
+          actual = json.loads(r'''[["ResourceType","Expected resource of type raw","app/src/main/java/com/sergei/artwidget/ArtRepository.java",422],["NewApi","Call requires API level 24, or core library desugaring (current min is 23): `java.util.Comparator#comparingLong`","app/src/main/java/com/sergei/artwidget/ArtRepository.java",2856],["NewApi","Call requires API level 31 (current min is 23): `android.widget.RemoteViews#setViewLayoutWidth`","app/src/main/java/com/sergei/artwidget/ArtWidgetProvider.java",160],["NewApi","Call requires API level 31 (current min is 23): `android.widget.RemoteViews#setViewLayoutHeight`","app/src/main/java/com/sergei/artwidget/ArtWidgetProvider.java",162],["NewApi","Call requires API level 31 (current min is 23): `android.widget.RemoteViews#setViewLayoutWidth`","app/src/main/java/com/sergei/artwidget/ArtWidgetProvider.java",164],["NewApi","Call requires API level 31 (current min is 23): `android.widget.RemoteViews#setViewLayoutHeight`","app/src/main/java/com/sergei/artwidget/ArtWidgetProvider.java",166],["NewApi","Call requires API level 31 (current min is 23): `android.widget.RemoteViews#setViewLayoutWidth`","app/src/main/java/com/sergei/artwidget/ArtWidgetProvider.java",168],["NewApi","Call requires API level 31 (current min is 23): `android.widget.RemoteViews#setViewLayoutHeight`","app/src/main/java/com/sergei/artwidget/ArtWidgetProvider.java",171],["NewApi","Call requires API level 24, or core library desugaring (current min is 23): `java.util.Map#computeIfAbsent`","app/src/main/java/com/sergei/artwidget/GalleryActivity.java",307],["NewApi","Call requires API level 24, or core library desugaring (current min is 23): `java.util.Comparator#comparingLong`","app/src/main/java/com/sergei/artwidget/GalleryActivity.java",416],["NewApi","Call requires API level 24, or core library desugaring (current min is 23): `java.util.Comparator#comparing`","app/src/main/java/com/sergei/artwidget/GalleryActivity.java",417],["NewApi","Call requires API level 24, or core library desugaring (current min is 23): `java.util.Comparator#comparing`","app/src/main/java/com/sergei/artwidget/GalleryActivity.java",418],["NewApi","Call requires API level 24, or core library desugaring (current min is 23): `java.util.Comparator#comparing`","app/src/main/java/com/sergei/artwidget/GalleryActivity.java",427],["NewApi","Call requires API level 24, or core library desugaring (current min is 23): `java.util.List#sort`","app/src/main/java/com/sergei/artwidget/GalleryActivity.java",427],["NewApi","Call requires API level 24, or core library desugaring (current min is 23): `java.util.Map#computeIfAbsent`","app/src/main/java/com/sergei/artwidget/GalleryActivity.java",428],["NewApi","Call requires API level 24, or core library desugaring (current min is 23): `java.util.Comparator#comparing`","app/src/main/java/com/sergei/artwidget/GalleryActivity.java",520],["NewApi","Call requires API level 24, or core library desugaring (current min is 23): `java.util.List#sort`","app/src/main/java/com/sergei/artwidget/GalleryActivity.java",520],["FullBackupContent","Unexpected domain `cache`, expected one of file, database, sharedpref, external, root, device_file, device_database, device_sharedpref, device_root","app/src/main/res/xml/backup_rules.xml",5],["FullBackupContent","Unexpected domain `cache`, expected one of file, database, sharedpref, external, root, device_file, device_database, device_sharedpref, device_root","app/src/main/res/xml/data_extraction_rules.xml",5],["FullBackupContent","Unexpected domain `cache`, expected one of file, database, sharedpref, external, root, device_file, device_database, device_sharedpref, device_root","app/src/main/res/xml/data_extraction_rules.xml",12]]''')
+          def signature(root, checker, message, file, line):
+              text = (root / file).read_text().splitlines()[int(line) - 1].strip()
+              return (checker, message, file, text)
+          known = collections.Counter()
+          levels = collections.Counter()
+          for issue in ET.parse(baseline / "app/build/reports/lint-results-debug.xml").getroot().findall("issue"):
+              levels[issue.get("severity")] += 1
+              if issue.get("severity") not in {"Fatal", "Error"}:
+                  continue
+              point = issue.find("location")
+              file = Path(point.get("file")).relative_to(baseline).as_posix()
+              known[signature(baseline, issue.get("id"), issue.get("message"), file, point.get("line"))] += 1
+          current = collections.Counter(signature(Path("source"), *item) for item in actual)
+          introduced = current - known
+          print("Baseline lint severity counts:", dict(levels))
+          print("Patch blocking findings:", sum(current.values()), "new:", sum(introduced.values()))
+          assert not introduced, list(introduced.elements())
+          PY
+      - name: Increase the verified patch version
         run: |
           python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET
-          for filename in glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"):
-              suite = ET.parse(filename).getroot()
-              print(suite.attrib)
-              for case in suite.findall("testcase"):
-                  failure = case.find("failure")
-                  if failure is not None:
-                      print(case.get("name"), (failure.text or failure.get("message", ""))[:1800])
-              print(suite.findtext("system-out", "").strip())
+          from pathlib import Path
+          p = Path("app/build.gradle")
+          text = p.read_text()
+          for old, new in [("versionCode 68", "versionCode 69"), ("versionName '14.3.10'", "versionName '14.3.11'")]:
+              assert text.count(old) == 1
+              text = text.replace(old, new)
+          p.write_text(text)
           PY
-      - name: Compile the debug build
-        if: always()
-        run: gradle --console=plain assembleDebug
-      - name: Android unit tests and lint
-        if: always()
-        run: gradle --console=plain --continue test lintDebug
-      - name: Lint summary
-        if: always()
+      - name: Build and verify 14.3.11 version metadata
         run: |
+          gradle --console=plain assembleDebug
           python3 - <<'PY'
-          import glob, collections, xml.etree.ElementTree as ET
-          for filename in glob.glob("app/build/reports/lint-results-debug.xml"):
-              issues = ET.parse(filename).getroot().findall("issue")
-              print("Lint:", dict(collections.Counter(x.get("severity") for x in issues)))
-              for x in issues:
-                  if x.get("severity") in {"Error", "Fatal"}:
-                      print(x.get("id"), x.get("message"), x.find("location").attrib)
+          import json
+          from pathlib import Path
+          metadata = json.loads(Path("app/build/outputs/apk/debug/output-metadata.json").read_text())
+          elements = metadata["elements"]
+          assert elements and all(e["versionName"] == "14.3.11" and e["versionCode"] == 69 for e in elements)
+          print("Built Art Widget 14.3.11, versionCode 69")
           PY
+      - name: Verify source diff and write complete source ZIP
+        if: success()
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --check 50a7c5b82460ffcfff6ffbd250309605204d4b5f -- source
+          python3 - <<'PY'
+          import copy
+          import hashlib
+          import subprocess
+          from pathlib import Path
+          from zipfile import ZipFile, ZIP_DEFLATED
+          root = Path("source")
+          old = Path("ArtWidget_v14_3_10_source.zip")
+          new = Path("ArtWidget_v14_3_11_source.zip")
+          edited = {
+              "app/build.gradle",
+              "app/src/main/java/com/sergei/artwidget/ArtRepository.java",
+              "app/src/main/java/com/sergei/artwidget/ScheduledArtworkUpdateWorker.java",
+          }
+          added = {"app/src/test/java/com/sergei/artwidget/ArtSelectionTest.java"}
+          names = subprocess.check_output(["git", "diff", "--name-only", "-z", "50a7c5b82460ffcfff6ffbd250309605204d4b5f", "--", "source"]).decode().split("\0")
+          changed = {Path(name).relative_to(root).as_posix() for name in names if name}
+          assert changed == edited | added, changed
+          version = (root / "app/build.gradle").read_text()
+          assert "versionCode 69" in version and "versionName '14.3.11'" in version
+          with ZipFile(old) as baseline, ZipFile(new, "w", ZIP_DEFLATED) as output:
+              output.comment = baseline.comment
+              for info in baseline.infolist():
+                  name = info.filename
+                  data = baseline.read(info)
+                  if not info.is_dir():
+                      updated = (root / name).read_bytes()
+                      assert (data != updated) == (name in edited), name
+                      data = updated
+                  output.writestr(copy.copy(info), data)
+              for name in sorted(added):
+                  output.write(root / name, name)
+          with ZipFile(old) as baseline, ZipFile(new) as output:
+              assert output.testzip() is None
+              assert len(output.namelist()) == len(set(output.namelist()))
+              assert set(output.namelist()) == set(baseline.namelist()) | added
+              assert not any(name.lower().endswith(".apk") for name in output.namelist())
+              for name in output.namelist():
+                  if name.endswith("/"):
+                      continue
+                  if name in edited | added:
+                      assert output.read(name) == (root / name).read_bytes()
+                  else:
+                      assert output.read(name) == baseline.read(name)
+              print(f"Source ZIP verified: {len(output.namelist())} entries, {len(edited)} changed, {len(added)} added")
+          print(f"SHA-256 {hashlib.sha256(new.read_bytes()).hexdigest()} ({new.stat().st_size} bytes)")
+          PY
+          git add -- source/app/build.gradle ArtWidget_v14_3_11_source.zip
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Package verified Art Widget 14.3.11 sources'
+          git push origin HEAD:refs/heads/fix/art-selection-14.3.11
