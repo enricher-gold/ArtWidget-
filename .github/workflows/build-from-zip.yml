@@ -48,7 +48,7 @@ jobs:
               for case in suite.findall("testcase"):
                   failure = case.find("failure")
                   if failure is not None:
-                      print(case.get("name"), failure.get("message"))
+                      print(case.get("name"), (failure.text or failure.get("message", ""))[:1800])
               print(suite.findtext("system-out", "").strip())
           PY
       - name: Compile the debug build
@@ -56,7 +56,7 @@ jobs:
         run: gradle --console=plain assembleDebug
       - name: Android unit tests and lint
         if: always()
-        run: gradle --console=plain testDebugUnitTest lintDebug
+        run: gradle --console=plain --continue test lintDebug
       - name: Lint summary
         if: always()
         run: |

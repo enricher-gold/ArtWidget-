@@ -3,9 +3,6 @@ package com.sergei.artwidget;
 import android.content.Context;
 import android.content.SharedPreferences;
 
-import androidx.work.Configuration;
-import androidx.work.WorkManager;
-
 import org.json.JSONArray;
 import org.junit.Before;
 import org.junit.Test;
@@ -13,6 +10,8 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
 
 import java.io.File;
 import java.lang.reflect.Field;
@@ -29,8 +28,15 @@ import java.util.Set;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 28, manifest = Config.NONE)
+@Config(sdk = 28, manifest = Config.NONE, shadows = ArtSelectionTest.NoBackgroundWork.class)
 public class ArtSelectionTest {
+    @Implements(value = CatalogWorkScheduler.class, isInAndroidSdk = false)
+    public static class NoBackgroundWork {
+        @Implementation protected static void ensureInitialized(Context context) { }
+        @Implementation protected static void schedulePrefetch(Context context) { }
+        @Implementation protected static void scheduleNsfwDiscovery(Context context, boolean forceRescan) { }
+    }
+
     private final List<ArtEntry> catalog = new ArrayList<>();
     private boolean networkAllowed;
     private Context context;
@@ -240,13 +246,6 @@ public class ArtSelectionTest {
         repo.setOnlyNewMode(true);
         catalog.addAll(Arrays.asList(current, other, general, disliked));
         networkAllowed = true;
-        // Leave background work queued while exercising the foreground selection.
-        try {
-            WorkManager.getInstance(context);
-        } catch (IllegalStateException uninitialized) {
-            WorkManager.initialize(context, new Configuration.Builder().setTaskExecutor(task -> { })
-                    .setExecutor(task -> { }).build());
-        }
         assertEquals(other.qid, repo.fetchNextArtwork().qid);
     }
 
