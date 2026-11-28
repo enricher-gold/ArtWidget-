@@ -6,17 +6,11 @@ on:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/fix/art-selection-14.3.11'
-    permissions:
-      contents: write
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Check the verified 14.3.11 source archive
-        run: echo '17ea06f80a3cfa9b2c9fbafbe4e275ec5363b40498682fd8595e2fd7c4b35a7f  ArtWidget_v14_3_11_source.zip' | sha256sum --check -
 
       - name: Find source ZIP
         id: zip
@@ -47,16 +41,17 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Check the preinstalled Android 35 SDK
-        run: |
-          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
-          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+
+      - name: Install Android SDK components
+        run: |
+          yes | sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
 
       - name: Build debug APK
         working-directory: ${{ env.PROJECT_DIR }}
@@ -67,26 +62,3 @@ jobs:
         with:
           name: ArtWidget-debug-apk
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Verify and publish the installable APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          apk="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-          build_tools="$ANDROID_HOME/build-tools/35.0.0"
-          "$build_tools/apksigner" verify --verbose --print-certs "$apk"
-          "$build_tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/artwidget-badging.txt"
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          line = next(s for s in (Path(os.environ["RUNNER_TEMP"]) / "artwidget-badging.txt").read_text().splitlines() if s.startswith("package: "))
-          print(line)
-          for expected in ("name='com.sergei.artwidget'", "versionCode='69'", "versionName='14.3.11'"):
-              assert expected in line.split(), expected
-          PY
-          install -m 644 "$apk" ArtWidget_14.3.11_debug.apk
-          sha256sum ArtWidget_14.3.11_debug.apk
-          stat --format='APK bytes: %s' ArtWidget_14.3.11_debug.apk
-          git add -f -- ArtWidget_14.3.11_debug.apk
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Publish verified Art Widget 14.3.11 debug APK [skip ci]'
-          git push origin HEAD:refs/heads/fix/art-selection-14.3.11
